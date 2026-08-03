@@ -4,6 +4,8 @@ import type {
   MonthlyAutomationResult,
 } from './automationTypes';
 
+const DISCORD_MESSAGE_FLAG_SUPPRESS_EMBEDS = 1 << 2;
+
 export type DiscordEnv = {
   DISCORD_BOT_TOKEN?: string;
   DISCORD_CHANNEL_ID?: string;
@@ -14,6 +16,7 @@ export type DiscordMessagePayload = {
   allowed_mentions: {
     parse: string[];
   };
+  flags: number;
 };
 
 export type DiscordPostResult =
@@ -36,12 +39,7 @@ export async function postDiscordTestMessage(
   env: DiscordEnv,
   safeTxUrl: string
 ): Promise<DiscordPostResult> {
-  return postDiscordMessagePayload(env, {
-    content: `Test\n${safeTxUrl}`,
-    allowed_mentions: {
-      parse: [],
-    },
-  });
+  return postDiscordMessagePayload(env, buildDiscordPayload(`Test\n${safeTxUrl}`));
 }
 
 export async function postDiscordGasTankAlertMessage(
@@ -112,16 +110,13 @@ export function buildDiscordGasTankAlertPayload({
       ? `URGENT: Polygon Gas Tank balance is below ${formatPolAmount(thresholdPol)}. Refill cannot wait until the next monthly sync.`
       : `Polygon Gas Tank balance is below ${formatPolAmount(thresholdPol)}. Refill it on the next monthly sync.`;
 
-  return {
-    content: [
+  return buildDiscordPayload(
+    [
       headline,
       `Current balance: ${formatPolAmount(balancePol)}.`,
       `Refill from the Council Safe: ${refillUrl}`,
-    ].join('\n'),
-    allowed_mentions: {
-      parse: [],
-    },
-  };
+    ].join('\n')
+  );
 }
 
 export function buildDiscordMessagePayload(
@@ -136,11 +131,16 @@ export function buildDiscordMessagePayload(
     `Safe queue: ${result.safeQueueUrl ?? 'not configured'}`,
   ];
 
+  return buildDiscordPayload(lines.join('\n').slice(0, 2000));
+}
+
+function buildDiscordPayload(content: string): DiscordMessagePayload {
   return {
-    content: lines.join('\n').slice(0, 2000),
+    content,
     allowed_mentions: {
       parse: [],
     },
+    flags: DISCORD_MESSAGE_FLAG_SUPPRESS_EMBEDS,
   };
 }
 

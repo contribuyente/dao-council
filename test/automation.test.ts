@@ -172,7 +172,7 @@ describe('automation idempotency', () => {
 });
 
 describe('discord payload', () => {
-  it('disables broad mentions', () => {
+  it('disables broad mentions and link previews', () => {
     const period = getPreviousMonthPeriod(new Date('2026-07-01T15:00:00.000Z'));
     const payload = buildDiscordMessagePayload({
       period,
@@ -198,6 +198,7 @@ describe('discord payload', () => {
     } satisfies MonthlyAutomationResult);
 
     expect(payload.allowed_mentions).toEqual({ parse: [] });
+    expect(payload.flags).toBe(4);
     expect(payload.content).toContain('June 2026');
     expect(payload.content).toContain('Curators: created');
   });
@@ -259,6 +260,7 @@ describe('gas tank alert', () => {
     });
 
     expect(payload.allowed_mentions).toEqual({ parse: [] });
+    expect(payload.flags).toBe(4);
     expect(payload.content).toContain(
       'Polygon Gas Tank balance is below 1,000 POL'
     );
@@ -276,6 +278,7 @@ describe('gas tank alert', () => {
     });
 
     expect(payload.allowed_mentions).toEqual({ parse: [] });
+    expect(payload.flags).toBe(4);
     expect(payload.content).toContain('URGENT');
     expect(payload.content).toContain('below 100 POL');
     expect(payload.content).toContain('cannot wait');
