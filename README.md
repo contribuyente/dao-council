@@ -29,7 +29,7 @@ A web application for Decentraland DAO Council workflows. The Curators tab calcu
   - `date-fns` for date manipulation
   - `viem` for wei conversions and blockchain interaction
   - `@safe-global/safe-apps-sdk` for Safe transaction creation
-  - `@safe-global/api-kit` and `@safe-global/protocol-kit` for automated Safe Transaction Service proposals
+  - `@safe-global/protocol-kit` for signing automated Safe proposals. Pending proposals are sent to the Safe Queue Service. The Safe Transaction Service is only read for the Safe's current nonce
   - `decentraland-ui` for navigation tabs
   - `wrangler` for local Cloudflare Pages development and deployment
   - Native fetch for GraphQL queries
@@ -139,14 +139,14 @@ npm run deploy:automation
 3. It calls the same shared curation report logic used by `/api/curations`
 4. It blocks curator automation if unresolved Polygon receipt warnings exist
 5. It fetches the MANA/USD price and calculates council stipend payments from `COUNCIL_STIPEND_USD`
-6. It creates separate Safe Transaction Service proposals for curators and council stipends
+6. It creates separate Safe Queue Service proposals for curators and council stipends. The current Safe nonce still comes from the Transaction Service. Executed history and balances stay on that service
 7. It stores per-period status in `AUTOMATION_RUNS_KV` to avoid duplicate proposals
 8. It posts a summary with Safe links to Discord
 9. A separate daily cron runs at `14:00 UTC`, checks the Polygon Gas Tank POL balance, and posts Discord refill alerts using two configurable thresholds:
    - Low alert: below `GAS_TANK_LOW_POL_BALANCE`, defaults to `1000` POL. This posts once and will not post again until the tank is refilled above the low threshold and later drops below it again.
    - Urgent alert: below `GAS_TANK_URGENT_POL_BALANCE`, defaults to `100` POL. This posts every daily check while the balance remains urgent.
 
-The monthly automation creates two separate Safe proposals, not one combined transaction. Curator proposals use `origin` metadata like `dao-council:auto:curators:YYYY-MM`, and Council proposals use `dao-council:auto:council:YYYY-MM`.
+The monthly automation creates two separate Safe proposals, not one combined transaction. Curator proposals send Queue Service notes like `dao-council:auto:curators:YYYY-MM`, and Council proposals send `dao-council:auto:council:YYYY-MM`. Both proposals use the origin name `DCL DAO Council` and the origin URL `https://dao-council.pages.dev`. The same note is stored on the automation result as `origin`.
 
 ### Fee Calculation Logic
 
@@ -291,10 +291,10 @@ Safe setup:
 
 1. Generate a new Ethereum private key dedicated to automation
 2. Derive its address
-3. Add that address as a Safe Transaction Service delegate/proposer for the Council Safe; do not add it as an on-chain Safe owner
-4. Generate a Safe API key
+3. Add that address as a Safe Queue Service delegate for the Council Safe on Ethereum mainnet (chain ID 1), scoped to this Safe. Do not add it as an on-chain Safe owner. A delegation without a chain ID is valid on every chain, so keep this one on Ethereum and this Safe only. Existing Transaction Service delegates without an expiry date are copied to the Queue Service; creating the same delegate again returns 409. Delegates with an expiry date are not copied and have to be created again, because the Queue Service has no expiry date
+4. Generate a Safe API key. The same `SAFE_API_KEY` is valid for the Queue Service and the Transaction Service
 5. Keep the automation account without ETH, MANA, or owner permissions
-6. Confirm proposals from that address appear in Safe with zero owner confirmations
+6. Confirm proposals from that address appear in Safe with zero owner confirmations. A delegate signature proposes the transaction and is not stored as an owner confirmation
 
 Discord setup:
 

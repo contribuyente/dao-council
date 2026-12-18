@@ -19,7 +19,6 @@
     "deploy:automation": "wrangler deploy -c wrangler.automation.jsonc"
   },
   "dependencies": {
-    "@safe-global/api-kit": "^5.0.1",
     "@safe-global/protocol-kit": "^8.0.1",
     "@safe-global/safe-apps-sdk": "^9.1.0",
     "@safe-global/types-kit": "^4.0.1",
