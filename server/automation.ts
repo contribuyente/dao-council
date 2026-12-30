@@ -2,7 +2,7 @@ import { generateCurationsReport, type CurationsReport } from './curations';
 import { buildCouncilPayments, parseCouncilStipendUsd } from './councilPayments';
 import { fetchManaPrice, type ManaPrice } from './manaPrice';
 import { getPreviousMonthPeriod, type AutomationPeriod } from './period';
-import { getSafeNextNonce, getSafeQueueUrl, proposeSafePaymentTransaction } from './safeProposals';
+import { findExistingSafeProposal, getSafeNextNonce, getSafeQueueUrl, proposeSafePaymentTransaction } from './safeProposals';
 import { postDiscordAutomationMessage } from './discord';
 import type { PolygonRpcEnv } from './polygonRpc';
 import type { PaymentRecipient } from '../src/payments';
@@ -226,6 +226,19 @@ async function runCuratorsPayment({
       return result;
     }
 
+    const existing = await recoverExistingProposal({
+      env,
+      storedResult,
+      type: 'curators',
+      periodKey: period.key,
+      totalMana: decision.totalMana,
+      paymentCount: decision.payments.length,
+    });
+
+    if (existing) {
+      return existing;
+    }
+
     if (dryRun) {
       return buildPaymentResult({
         type: 'curators',
@@ -242,6 +255,15 @@ async function runCuratorsPayment({
       payments: decision.payments,
       nonce: await getNonce(),
       origin: getProposalOrigin('curators', period.key),
+      onPrepared: (prepared) =>
+        putPreparedResult(env, {
+          type: 'curators',
+          periodKey: period.key,
+          totalMana: decision.totalMana,
+          paymentCount: decision.payments.length,
+          origin: getProposalOrigin('curators', period.key),
+          ...prepared,
+        }),
     });
     const result = buildPaymentResult({
       type: 'curators',
@@ -263,6 +285,7 @@ async function runCuratorsPayment({
       periodKey: period.key,
       reason:
         error instanceof Error ? error.message : 'Curator automation failed.',
+      ...(await getPreparedFields(env, period.key, 'curators')),
     });
     await putFailedResult(env, result);
     return result;
@@ -296,6 +319,19 @@ async function runCouncilPayment({
     const stipendUsd = parseCouncilStipendUsd(env.COUNCIL_STIPEND_USD);
     const plan = buildCouncilPayments({ manaPrice, stipendUsd });
 
+    const existing = await recoverExistingProposal({
+      env,
+      storedResult,
+      type: 'council',
+      periodKey: period.key,
+      totalMana: plan.totalMana,
+      paymentCount: plan.payments.length,
+    });
+
+    if (existing) {
+      return existing;
+    }
+
     if (dryRun) {
       return buildCouncilResult({
         periodKey: period.key,
@@ -311,6 +347,15 @@ async function runCouncilPayment({
       payments: plan.payments,
       nonce: await getNonce(),
       origin: getProposalOrigin('council', period.key),
+      onPrepared: (prepared) =>
+        putPreparedResult(env, {
+          type: 'council',
+          periodKey: period.key,
+          totalMana: plan.totalMana,
+          paymentCount: plan.payments.length,
+          origin: getProposalOrigin('council', period.key),
+          ...prepared,
+        }),
     });
     const result = buildCouncilResult({
       periodKey: period.key,
@@ -331,6 +376,7 @@ async function runCouncilPayment({
       periodKey: period.key,
       reason:
         error instanceof Error ? error.message : 'Council automation failed.',
+      ...(await getPreparedFields(env, period.key, 'council')),
     });
     await putFailedResult(env, result);
     return result;
@@ -382,6 +428,104 @@ function buildPaymentResult(
     paymentCount: 0,
     completedAt: new Date().toISOString(),
     ...result,
+  };
+}
+
+/**
+ * After a failed or interrupted attempt, checks whether that attempt's
+ * proposal is already stored in the Queue Service, so a rerun does not
+ * propose the same payment again at a new nonce.
+ */
+async function recoverExistingProposal({
+  env,
+  storedResult,
+  type,
+  periodKey,
+  totalMana,
+  paymentCount,
+}: {
+  env: AutomationEnv;
+  storedResult: StoredAutomationResult | null;
+  type: AutomationPaymentType;
+  periodKey: string;
+  totalMana: number;
+  paymentCount: number;
+}): Promise<AutomationPaymentResult | null> {
+  if (
+    !storedResult ||
+    !['failed', 'proposing'].includes(storedResult.status)
+  ) {
+    return null;
+  }
+
+  const origin = getProposalOrigin(type, periodKey);
+  const existing = await findExistingSafeProposal({
+    env,
+    safeTxHash: storedResult.safeTxHash,
+    notes: origin,
+  });
+
+  if (!existing) {
+    return null;
+  }
+
+  const result = buildPaymentResult({
+    type,
+    status: 'created',
+    periodKey,
+    totalMana,
+    paymentCount,
+    safeTxHash: existing.safeTxHash,
+    safeTxUrl: existing.safeTxUrl,
+    nonce: existing.nonce,
+    origin,
+  });
+  await putCompletedResult(env, result, false);
+  return result;
+}
+
+async function putPreparedResult(
+  env: AutomationEnv,
+  prepared: {
+    type: AutomationPaymentType;
+    periodKey: string;
+    totalMana: number;
+    paymentCount: number;
+    origin: string;
+    safeTxHash: string;
+    nonce: number;
+  }
+) {
+  if (!env.AUTOMATION_RUNS_KV) {
+    return;
+  }
+
+  await env.AUTOMATION_RUNS_KV.put(
+    getKvKey(prepared.periodKey, prepared.type),
+    JSON.stringify(
+      buildPaymentResult({
+        ...prepared,
+        status: 'proposing',
+      })
+    )
+  );
+}
+
+async function getPreparedFields(
+  env: AutomationEnv,
+  periodKey: string,
+  type: AutomationPaymentType
+) {
+  const stored = await getStoredResult(env, periodKey, type).catch(() => null);
+
+  if (!stored?.safeTxHash) {
+    return {};
+  }
+
+  return {
+    safeTxHash: stored.safeTxHash,
+    nonce: stored.nonce,
+    origin: stored.origin,
   };
 }
 

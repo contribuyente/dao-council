@@ -1,4 +1,3 @@
-import SafeApiKit from '@safe-global/api-kit';
 import Safe from '@safe-global/protocol-kit';
 import { OperationType, type MetaTransactionData } from '@safe-global/types-kit';
 import { getAddress, isAddress, type Hex } from 'viem';
@@ -8,6 +7,15 @@ import {
   ETHEREUM_CHAIN_ID,
   type PaymentRecipient,
 } from '../src/payments';
+import {
+  findQueueTransactionByNotes,
+  getQueueTransaction,
+  listPendingNonces,
+  nextSafeNonce,
+  proposeMultisigTransaction,
+  type StoredQueueTransaction,
+} from './safeQueue';
+import { getSafeCurrentNonce } from './safeTransactionService';
 
 export type SafeProposalEnv = {
   AUTOMATION_PROPOSER_PRIVATE_KEY?: string;
@@ -27,15 +35,20 @@ export type SafeProposal = {
 };
 
 export async function getSafeNextNonce(env: SafeProposalEnv) {
-  const apiKit = createSafeApiKit(env);
+  const apiKey = getRequiredEnv(env.SAFE_API_KEY, 'SAFE_API_KEY');
   const safeAddress = getRequiredSafeAddress(env);
-  const nextNonce = Number(await apiKit.getNextNonce(safeAddress));
+  const chainId = parseSafeChainId(env.SAFE_CHAIN_ID);
+  const [pendingNonces, safeNonce] = await Promise.all([
+    listPendingNonces({ apiKey, safeAddress, chainId }),
+    getSafeCurrentNonce({ apiKey, safeAddress }),
+  ]);
+  const nextNonce = nextSafeNonce(pendingNonces, safeNonce);
 
-  if (!Number.isInteger(nextNonce) || nextNonce < 0) {
-    throw new Error('Safe Transaction Service returned an invalid next nonce.');
+  if (nextNonce > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error('Safe nonce is too large to propose safely.');
   }
 
-  return nextNonce;
+  return Number(nextNonce);
 }
 
 export async function proposeSafePaymentTransaction({
@@ -43,13 +56,15 @@ export async function proposeSafePaymentTransaction({
   payments,
   nonce,
   origin,
+  onPrepared,
 }: {
   env: SafeProposalEnv;
   payments: PaymentRecipient[];
   nonce: number;
   origin: string;
+  /** Called with the signed hash and nonce after signing and before the proposal is sent. */
+  onPrepared?: (prepared: PreparedSafeProposal) => Promise<void>;
 }): Promise<SafeProposal> {
-  const apiKit = createSafeApiKit(env);
   const safeAddress = getRequiredSafeAddress(env);
   const privateKey = getRequiredPrivateKey(env);
   const proposerAddress = privateKeyToAccount(privateKey).address;
@@ -67,23 +82,66 @@ export async function proposeSafePaymentTransaction({
   const safeTxHash = await protocolKit.getTransactionHash(safeTransaction);
   const signature = await protocolKit.signHash(safeTxHash);
 
-  await apiKit.proposeTransaction({
+  if (safeTransaction.data.nonce !== nonce) {
+    throw new Error('Safe transaction nonce does not match the requested nonce.');
+  }
+
+  await onPrepared?.({ safeTxHash, nonce });
+
+  const proposed = await proposeMultisigTransaction({
+    apiKey: getRequiredEnv(env.SAFE_API_KEY, 'SAFE_API_KEY'),
+    chainId: parseSafeChainId(env.SAFE_CHAIN_ID),
     safeAddress,
     safeTransactionData: safeTransaction.data,
     safeTxHash,
-    senderAddress: proposerAddress,
-    senderSignature: signature.data,
-    origin,
+    signature: signature.data,
+    notes: origin,
   });
 
   return {
-    safeTxHash,
-    safeTxUrl: getSafeTransactionUrl(safeAddress, safeTxHash),
+    safeTxHash: proposed.safeTxHash,
+    safeTxUrl: getSafeTransactionUrl(safeAddress, proposed.safeTxHash),
     safeQueueUrl: getSafeQueueUrl(safeAddress),
     nonce,
     proposerAddress,
     origin,
   };
+}
+
+export type PreparedSafeProposal = {
+  safeTxHash: string;
+  nonce: number;
+};
+
+/**
+ * Returns the proposal already stored in the Queue Service for an earlier
+ * attempt, or null when there is none. Looks it up by the hash recorded
+ * before that attempt, then by the notes tag of the payment.
+ */
+export async function findExistingSafeProposal({
+  env,
+  safeTxHash,
+  notes,
+}: {
+  env: SafeProposalEnv;
+  safeTxHash?: string;
+  notes: string;
+}): Promise<(StoredQueueTransaction & { safeTxUrl: string }) | null> {
+  const apiKey = getRequiredEnv(env.SAFE_API_KEY, 'SAFE_API_KEY');
+  const safeAddress = getRequiredSafeAddress(env);
+  const chainId = parseSafeChainId(env.SAFE_CHAIN_ID);
+  const existing =
+    (safeTxHash
+      ? await getQueueTransaction({ apiKey, safeAddress, chainId, safeTxHash })
+      : null) ??
+    (await findQueueTransactionByNotes({ apiKey, safeAddress, chainId, notes }));
+
+  return existing
+    ? {
+        ...existing,
+        safeTxUrl: getSafeTransactionUrl(safeAddress, existing.safeTxHash),
+      }
+    : null;
 }
 
 export function getSafeTransactionUrl(safeAddress: string, safeTxHash: string) {
@@ -93,14 +151,6 @@ export function getSafeTransactionUrl(safeAddress: string, safeTxHash: string) {
 
 export function getSafeQueueUrl(safeAddress: string) {
   return `https://app.safe.global/transactions/queue?safe=eth:${getAddress(safeAddress)}`;
-}
-
-function createSafeApiKit(env: SafeProposalEnv) {
-  const chainId = parseSafeChainId(env.SAFE_CHAIN_ID);
-  return new SafeApiKit({
-    chainId: BigInt(chainId),
-    apiKey: getRequiredEnv(env.SAFE_API_KEY, 'SAFE_API_KEY'),
-  });
 }
 
 function toMetaTransactionData(
