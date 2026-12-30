@@ -2,6 +2,7 @@ import type { AutomationPeriod } from './period';
 
 export type AutomationPaymentStatus =
   | 'created'
+  | 'proposing'
   | 'already-completed'
   | 'dry-run'
   | 'skipped'

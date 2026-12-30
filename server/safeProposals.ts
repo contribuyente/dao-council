@@ -8,9 +8,12 @@ import {
   type PaymentRecipient,
 } from '../src/payments';
 import {
+  findQueueTransactionByNotes,
+  getQueueTransaction,
   listPendingNonces,
   nextSafeNonce,
   proposeMultisigTransaction,
+  type StoredQueueTransaction,
 } from './safeQueue';
 import { getSafeCurrentNonce } from './safeTransactionService';
 
@@ -53,11 +56,14 @@ export async function proposeSafePaymentTransaction({
   payments,
   nonce,
   origin,
+  onPrepared,
 }: {
   env: SafeProposalEnv;
   payments: PaymentRecipient[];
   nonce: number;
   origin: string;
+  /** Called with the signed hash and nonce after signing and before the proposal is sent. */
+  onPrepared?: (prepared: PreparedSafeProposal) => Promise<void>;
 }): Promise<SafeProposal> {
   const safeAddress = getRequiredSafeAddress(env);
   const privateKey = getRequiredPrivateKey(env);
@@ -80,6 +86,8 @@ export async function proposeSafePaymentTransaction({
     throw new Error('Safe transaction nonce does not match the requested nonce.');
   }
 
+  await onPrepared?.({ safeTxHash, nonce });
+
   const proposed = await proposeMultisigTransaction({
     apiKey: getRequiredEnv(env.SAFE_API_KEY, 'SAFE_API_KEY'),
     chainId: parseSafeChainId(env.SAFE_CHAIN_ID),
@@ -98,6 +106,42 @@ export async function proposeSafePaymentTransaction({
     proposerAddress,
     origin,
   };
+}
+
+export type PreparedSafeProposal = {
+  safeTxHash: string;
+  nonce: number;
+};
+
+/**
+ * Returns the proposal already stored in the Queue Service for an earlier
+ * attempt, or null when there is none. Looks it up by the hash recorded
+ * before that attempt, then by the notes tag of the payment.
+ */
+export async function findExistingSafeProposal({
+  env,
+  safeTxHash,
+  notes,
+}: {
+  env: SafeProposalEnv;
+  safeTxHash?: string;
+  notes: string;
+}): Promise<(StoredQueueTransaction & { safeTxUrl: string }) | null> {
+  const apiKey = getRequiredEnv(env.SAFE_API_KEY, 'SAFE_API_KEY');
+  const safeAddress = getRequiredSafeAddress(env);
+  const chainId = parseSafeChainId(env.SAFE_CHAIN_ID);
+  const existing =
+    (safeTxHash
+      ? await getQueueTransaction({ apiKey, safeAddress, chainId, safeTxHash })
+      : null) ??
+    (await findQueueTransactionByNotes({ apiKey, safeAddress, chainId, notes }));
+
+  return existing
+    ? {
+        ...existing,
+        safeTxUrl: getSafeTransactionUrl(safeAddress, existing.safeTxHash),
+      }
+    : null;
 }
 
 export function getSafeTransactionUrl(safeAddress: string, safeTxHash: string) {

@@ -78,14 +78,14 @@ describe('getSafeNextNonce', () => {
           return json({
             count: 2,
             next: 'next-page',
-            results: [{ nonce: '5' }],
+            results: [{ nonce: '5', chainId: '1', safe: CHECKSUM_SAFE_ADDRESS }],
           });
         }
 
         return json({
           count: 2,
           next: null,
-          results: [{ nonce: '11' }],
+          results: [{ nonce: '11', chainId: '1', safe: CHECKSUM_SAFE_ADDRESS }],
         });
       }
 
@@ -127,7 +127,9 @@ describe('getSafeNextNonce', () => {
 
       return json({
         next: 'next-page',
-        results: [{ nonce: '1' }],
+        results: [
+          { nonce: '1', chainId: '1', safe: CHECKSUM_SAFE_ADDRESS },
+        ],
       });
     });
 
